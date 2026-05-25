@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="uk">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>LLM Consultant</title>
+  <style>
+    body{font-family:Arial,sans-serif;background:#f4f6fb;margin:0;color:#172033}
+    .wrap{max-width:900px;margin:40px auto;background:#fff;padding:28px;border-radius:18px;box-shadow:0 8px 30px #0001}
+    textarea{width:100%;min-height:110px;padding:12px;font-size:16px;border:1px solid #ccd3e0;border-radius:10px;box-sizing:border-box}
+    button{padding:12px 18px;border:0;background:#3155d4;color:white;border-radius:10px;cursor:pointer;margin:4px 6px 4px 0}
+    button.secondary{background:#5f6b85}
+    button.danger{background:#b53737}
+    button:disabled{background:#aab2c4;cursor:not-allowed}
+    .answer{white-space:pre-wrap;background:#eef2ff;padding:16px;border-radius:12px;margin-top:16px;line-height:1.45}
+    .src{border-left:4px solid #3155d4;margin:12px 0;padding-left:12px;background:#fafbff}
+    .panel{background:#f7f8fc;border:1px solid #e0e5f0;padding:14px;border-radius:12px;margin:14px 0}
+    .status{font-size:14px;color:#5f6b85;margin-top:8px}
+    label{font-size:15px;display:inline-flex;gap:7px;align-items:center;margin:8px 0}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>Система консультацій на основі мовної моделі</h1>
+    <p>Демонстраційний прототип довідкової служби КПІ з текстовим та голосовим режимом.</p>
+
+    <div class="panel">
+      <b>Голосовий режим</b><br>
+      <button id="voiceBtn" onclick="startVoiceInput()">🎙️ Задати питання голосом</button>
+      <button id="stopBtn" class="danger" onclick="stopVoiceInput()" disabled>Зупинити запис</button>
+      <button class="secondary" onclick="speakLastAnswer()">🔊 Озвучити відповідь</button><br>
+      <label><input type="checkbox" id="autoSpeak" checked> Автоматично озвучувати відповідь</label>
+      <div id="voiceStatus" class="status">Голосовий ввід працює у браузерах із підтримкою Web Speech API. Для роботи потрібен доступ до мікрофона.</div>
+    </div>
+
+    <textarea id="q" placeholder="Напишіть питання або натисніть кнопку мікрофона..."></textarea><br><br>
+    <button onclick="ask()">Запитати</button>
+    <button class="secondary" onclick="clearDialog()">Очистити</button>
+    <div id="out"></div>
+  </div>
+
+<script>
+let recognition = null;
+let lastAnswer = '';
+
+function supportsSpeechRecognition(){
+  return 'SpeechRecognition' in window || 'webkitSpeechRecognition' in window;
+}
+
+function supportsSpeechSynthesis(){
+  return 'speechSynthesis' in window && 'SpeechSynthesisUtterance' in window;
+}
+
+function setStatus(text){
+  document.getElementById('voiceStatus').textContent = text;
+}
+
+function createRecognition(){
+  const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const rec = new Recognition();
+  rec.lang = 'uk-UA';
+  rec.interimResults = false;
+  rec.continuous = false;
+  rec.maxAlternatives = 1;
+  return rec;
+}
+
+function startVoiceInput(){
+  if(!supportsSpeechRecognition()){
+    setStatus('Браузер не підтримує голосове розпізнавання. Скористайтеся Chrome або Edge, або введіть питання текстом.');
+    return;
+  }
+  recognition = createRecognition();
+  document.getElementById('voiceBtn').disabled = true;
+  document.getElementById('stopBtn').disabled = false;
+  setStatus('Слухаю питання... Говоріть українською мовою.');
+
+  recognition.onresult = (event) => {
+    const text = event.results[0][0].transcript;
+    document.getElementById('q').value = text;
+    setStatus('Розпізнано: ' + text);
+    ask();
+  };
+
+  recognition.onerror = (event) => {
+    setStatus('Помилка голосового вводу: ' + event.error + '. Можна повторити або ввести питання текстом.');
+  };
+
+  recognition.onend = () => {
+    document.getElementById('voiceBtn').disabled = false;
+    document.getElementById('stopBtn').disabled = true;
+  };
+
+  recognition.start();
+}
+
+function stopVoiceInput(){
+  if(recognition){
+    recognition.stop();
+    setStatus('Запис зупинено.');
+  }
+}
+
+async function ask(){
+  const q = document.getElementById('q').value.trim();
+  const out = document.getElementById('out');
+  if(!q){
+    out.innerHTML = '<div class="answer">Введіть або продиктуйте питання.</div>';
+    return;
+  }
+  out.innerHTML = 'Обробка...';
+  try{
+    const r = await fetch('/ask', {
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({question:q, top_k:4, use_llm:true})
+    });
+    const data = await r.json();
+    lastAnswer = data.answer || '';
+    out.innerHTML = `<div class="answer"><b>Відповідь (${data.mode})</b>\n${escapeHtml(data.answer)}</div>` +
+      data.sources.map(s=>`<div class="src"><b>${escapeHtml(s.title)}</b><br>score: ${s.score}<br>${escapeHtml(s.text)}</div>`).join('');
+    if(document.getElementById('autoSpeak').checked){
+      speakLastAnswer();
+    }
+  }catch(e){
+    out.innerHTML = '<div class="answer">Не вдалося отримати відповідь від сервера.</div>';
+    setStatus('Помилка запиту до сервера.');
+  }
+}
+
+function speakLastAnswer(){
+  if(!lastAnswer){
+    setStatus('Немає відповіді для озвучення. Спочатку поставте питання.');
+    return;
+  }
+  if(!supportsSpeechSynthesis()){
+    setStatus('Браузер не підтримує синтез мовлення.');
+    return;
+  }
+  window.speechSynthesis.cancel();
+  const utterance = new SpeechSynthesisUtterance(lastAnswer);
+  utterance.lang = 'uk-UA';
+  utterance.rate = 1;
+  utterance.pitch = 1;
+  utterance.onstart = () => setStatus('Озвучую відповідь...');
+  utterance.onend = () => setStatus('Озвучення завершено. Можна поставити наступне питання.');
+  window.speechSynthesis.speak(utterance);
+}
+
+function clearDialog(){
+  document.getElementById('q').value = '';
+  document.getElementById('out').innerHTML = '';
+  lastAnswer = '';
+  if(supportsSpeechSynthesis()) window.speechSynthesis.cancel();
+  setStatus('Готово до нового питання.');
+}
+
+function escapeHtml(text){
+  return String(text).replace(/[&<>'"]/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;',"'":'&#39;','"':'&quot;'}[ch]));
+}
+
+if(!supportsSpeechRecognition()){
+  document.getElementById('voiceBtn').disabled = true;
+  setStatus('У цьому браузері голосовий ввід може бути недоступний. Текстовий режим працює без змін.');
+}
+</script>
+</body>
+</html>
